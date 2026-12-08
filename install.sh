@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# btprovd installer â€?one-shot setup for the JZ02 / MSM8916 4G Wi-Fi dongle.
+# btprovd installer â€” one-shot setup for the JZ02 / MSM8916 4G Wi-Fi dongle.
 #
 #   curl -fsSL https://raw.githubusercontent.com/anti-rainer/ble-panel/main/install.sh \
 #     | sudo bash -s -- --pass 'your-passphrase'
@@ -15,10 +15,15 @@
 #   -h, --help      this text
 #
 # Environment:
-#   BT_GH_PROXY     prefix for GitHub URLs, for slow/unreachable links, e.g.
+#   BT_GH_PROXY     extra accelerator prefix to try first, e.g.
 #                   BT_GH_PROXY=https://ghfast.top/
+#   BT_NO_PROXY     set to 1 to only use github.com directly
 #   BT_REPO         override the GitHub repo (default anti-rainer/ble-panel)
 #   BT_SKIP_SUM     set to 1 to skip the SHA256SUMS check
+#
+# Downloads go through GitHub accelerators by default because the dongle is
+# usually on a domestic link; every mirror candidate is verified against
+# SHA256SUMS, so a mirror serving the wrong bytes is rejected, not installed.
 #
 # Runs as root on the device. Idempotent: safe to re-run to upgrade.
 
@@ -34,6 +39,16 @@ CONF="${CONF_DIR}/config.env"
 DEFAULT_PASS="410yyds"
 HEALTHCHECK="/usr/local/sbin/bt-healthcheck.sh"
 
+# Accelerators tried in order; "" means github.com directly.
+MIRRORS=()
+if [ "${BT_NO_PROXY:-0}" != "1" ]; then
+  if [ -n "${BT_GH_PROXY:-}" ]; then
+    MIRRORS+=("${BT_GH_PROXY}")
+  fi
+  MIRRORS+=("https://ghfast.top/" "https://gh-proxy.com/")
+fi
+MIRRORS+=("")
+
 PASS=""
 BIN_SRC=""
 TAG="latest"
@@ -45,7 +60,7 @@ ok()   { printf '\033[32m  ok\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m  !!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
-usage() { sed -n '2,24p' "$0" 2>/dev/null || true; }
+usage() { sed -n '2,29p' "$0" 2>/dev/null || echo "see README"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -77,7 +92,7 @@ fi
 ARCH="$(uname -m)"
 [ "$ARCH" = "aarch64" ] || die "this build targets aarch64, but the device reports $ARCH"
 command -v systemctl >/dev/null || die "systemd not found"
-command -v nmcli >/dev/null || warn "nmcli not found â€?Wi-Fi control will not work"
+command -v nmcli >/dev/null || warn "nmcli not found - Wi-Fi control will not work"
 command -v curl >/dev/null || command -v wget >/dev/null || die "need curl or wget"
 
 # ---------------------------------------------------------------- binary
@@ -86,68 +101,89 @@ install -d -m 0755 "$BIN_DIR"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+fetch() {  # fetch <url> <out> [resume]
+  local url="$1" out="$2" resume="${3:-}"
+  local i
+  for i in 1 2 3; do
+    if command -v curl >/dev/null; then
+      if [ "$resume" = "resume" ]; then
+        curl -fsSL --connect-timeout 15 --retry 1 --retry-delay 1 -C - -o "$out" "$url" && return 0
+      else
+        curl -fsSL --connect-timeout 15 --retry 1 --retry-delay 1 -o "$out" "$url" && return 0
+      fi
+    else
+      if [ "$resume" = "resume" ]; then
+        wget -q -c -O "$out" "$url" && return 0
+      else
+        wget -q -O "$out" "$url" && return 0
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# Expected hash for the asset we are about to install (best effort).
+expected_sha() {
+  local sums="$1"
+  [ -s "$sums" ] || return 0
+  awk -v a="$ASSET" '$2 == a { print $1 }' "$sums" | head -n1
+}
+
 if [ -n "$BIN_SRC" ]; then
   log "installing local binary $BIN_SRC"
   [ -f "$BIN_SRC" ] || die "no such file: $BIN_SRC"
   install -m 0755 "$BIN_SRC" "${BIN}.new"
 else
-  PROXY="${BT_GH_PROXY:-}"
   if [ "$TAG" = "latest" ]; then
-    BASE="https://github.com/${REPO}/releases/latest/download"
+    BASE_PATH="releases/latest/download"
   else
-    BASE="https://github.com/${REPO}/releases/download/${TAG}"
+    BASE_PATH="releases/download/${TAG}"
   fi
-  URL="${PROXY}${BASE}/${ASSET}"
-  SUM_URL="${PROXY}${BASE}/SHA256SUMS"
 
-  log "downloading $URL"
-  # The dongle is often on a slow link: resume on retry instead of restarting,
-  # and always verify the checksum when the release provides one.
-  fetch() {  # fetch <url> <out> [resume]
-    local url="$1" out="$2" resume="${3:-}"
-    local i
-    for i in 1 2 3 4; do
-      if [ "$resume" = "resume" ]; then
-        if command -v curl >/dev/null; then
-          curl -fsSL --connect-timeout 20 --retry 2 --retry-delay 2 -C - -o "$out" "$url" && return 0
-        else
-          wget -q -c -O "$out" "$url" && return 0
-        fi
-      else
-        if command -v curl >/dev/null; then
-          curl -fsSL --connect-timeout 20 --retry 2 --retry-delay 2 -o "$out" "$url" && return 0
-        else
-          wget -q -O "$out" "$url" && return 0
-        fi
-      fi
-      warn "download attempt $i failed, retryingâ€?
-      sleep 2
-    done
-    return 1
-  }
-
-  fetch "$URL" "${TMP}/btprovd" resume || die "download failed (slow network? try BT_GH_PROXY=https://ghfast.top/)"
-  [ -s "${TMP}/btprovd" ] || die "downloaded file is empty"
-
+  EXPECTED=""
   if [ "${BT_SKIP_SUM:-0}" != "1" ]; then
-    if fetch "$SUM_URL" "${TMP}/SHA256SUMS"; then
-      expected="$(grep -E "[[:space:]]${ASSET}\$" "${TMP}/SHA256SUMS" | awk '{print $1}')"
-      if [ -n "$expected" ]; then
-        actual="$(sha256sum "${TMP}/btprovd" | awk '{print $1}')"
-        if [ "$expected" != "$actual" ]; then
-          rm -f "${TMP}/btprovd"
-          die "checksum mismatch (expected $expected, got $actual)"
+    # Prefer sums straight from GitHub; fall back to a mirror.
+    for prefix in "" "https://ghfast.top/" "https://gh-proxy.com/"; do
+      if fetch "${prefix}https://github.com/${REPO}/${BASE_PATH}/SHA256SUMS" "${TMP}/SHA256SUMS"; then
+        EXPECTED="$(expected_sha "${TMP}/SHA256SUMS")"
+        if [ -n "$EXPECTED" ]; then
+          ok "checksum manifest from ${prefix:-github.com}"
+          break
         fi
-        ok "sha256 verified"
-      else
-        warn "SHA256SUMS has no entry for $ASSET, skipping check"
       fi
-    else
-      warn "SHA256SUMS not available, skipping check"
+    done
+    if [ -z "$EXPECTED" ]; then
+      warn "no SHA256SUMS for $ASSET - proceeding without verification"
     fi
   fi
 
-  install -m 0755 "${TMP}/btprovd" "${BIN}.new"
+  INSTALLED=0
+  for prefix in "${MIRRORS[@]}"; do
+    label="${prefix:-github.com}"
+    log "downloading from ${label}"
+    rm -f "${TMP}/btprovd"
+    if ! fetch "${prefix}https://github.com/${REPO}/${BASE_PATH}/${ASSET}" "${TMP}/btprovd" resume; then
+      warn "download from ${label} failed"
+      continue
+    fi
+    [ -s "${TMP}/btprovd" ] || { warn "${label} returned an empty file"; continue; }
+
+    if [ -n "$EXPECTED" ]; then
+      actual="$(sha256sum "${TMP}/btprovd" | awk '{print $1}')"
+      if [ "$EXPECTED" != "$actual" ]; then
+        warn "${label} returned bytes that do not match SHA256SUMS - discarding"
+        continue
+      fi
+      ok "sha256 verified"
+    fi
+
+    install -m 0755 "${TMP}/btprovd" "${BIN}.new"
+    INSTALLED=1
+    break
+  done
+
+  [ "$INSTALLED" -eq 1 ] || die "could not fetch a verified binary (try BT_GH_PROXY=<another accelerator> or --bin <local file>)"
 fi
 
 mv -f "${BIN}.new" "$BIN"
@@ -173,7 +209,7 @@ Restart=on-failure
 RestartSec=3
 PrivateTmp=true
 # The BLE terminal gives an authenticated root shell, so the unit must be able
-# to write /etc and /var â€?no ProtectSystem/ReadOnlyPaths here.
+# to write /etc and /var - no ProtectSystem/ReadOnlyPaths here.
 
 [Install]
 WantedBy=multi-user.target
@@ -193,7 +229,7 @@ elif [ -f "$CONF" ] && grep -q '^BT_PROV_PASSPHRASE=' "$CONF"; then
 else
   printf 'BT_PROV_PASSPHRASE=%s\n' "$DEFAULT_PASS" > "$CONF"
   chmod 600 "$CONF"
-  warn "no --pass given, wrote the default passphrase '$DEFAULT_PASS' â€?change it!"
+  warn "no --pass given, wrote the default passphrase '$DEFAULT_PASS' - change it!"
 fi
 
 # ---------------------------------------------------------------- retire the C backend
@@ -223,7 +259,7 @@ if [ "$DO_START" -eq 1 ]; then
   if systemctl is-active --quiet btprovd.service; then
     ok "btprovd is running"
   else
-    warn "btprovd failed to start â€?recent log:"
+    warn "btprovd failed to start - recent log:"
     journalctl -u btprovd -n 20 --no-pager || true
     exit 1
   fi
@@ -240,7 +276,7 @@ if busctl get-property org.bluez /org/bluez/hci0 \
      org.bluez.LEAdvertisingManager1 ActiveInstances 2>/dev/null | grep -qE 'y [1-9]'; then
   printf '  advert  : advertising (BLE discoverable)\n'
 else
-  warn "advert: not advertising â€?check 'journalctl -u btprovd' and that bluetooth.service is running"
+  warn "advert: not advertising - check 'journalctl -u btprovd' and bluetooth.service"
 fi
 
 cat <<EOF

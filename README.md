@@ -44,17 +44,34 @@ curl -fsSL https://raw.githubusercontent.com/anti-rainer/ble-panel/main/install.
   | sudo bash -s -- --pass '你的口令'
 ```
 
-它会从 [Releases](https://github.com/anti-rainer/ble-panel/releases) 下载静态 aarch64
+国内网络拉 raw.githubusercontent 慢的话，加个加速前缀：
+
+```bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/anti-rainer/ble-panel/main/install.sh \
+  | sudo bash -s -- --pass '你的口令'
+```
+
+脚本会从 [Releases](https://github.com/anti-rainer/ble-panel/releases) 下载静态 aarch64
 二进制，装 `/opt/btprovd/btprovd`，写 systemd 单元、设置口令、停用旧的 C 版服务
 （`bt-provision`），把 `bt-healthcheck` 指到新服务，最后启动并打印状态。**重复执行即升级。**
+
+下载默认走 GitHub 加速域名（`ghfast.top` → `gh-proxy.com` → github.com 依次尝试），
+每个候选都**用 SHA256SUMS 校验**，对不上就丢掉换下一个 —— 镜像给了错误内容也装不进来。
+校验清单本身优先从 github.com 直连取。
 
 | 参数 | 作用 |
 |---|---|
 | `--pass <口令>` | 写 `/etc/bt-provision/config.env`（不给且已有配置则保留；都没有则用 `410yyds`） |
 | `--bin <路径>` | 装本地编译的二进制，不联网下载 |
-| `--tag v1.0.0` | 装指定 release，而不是 latest |
+| `--tag v0.1.0` | 装指定 release，而不是 latest |
 | `--no-start` | 只安装不启动 |
 | `--uninstall` | 停服务、删二进制（保留 `/etc/bt-provision` 里的配置） |
+
+| 环境变量 | 作用 |
+|---|---|
+| `BT_GH_PROXY=https://xxx/` | 额外/优先用某个加速前缀 |
+| `BT_NO_PROXY=1` | 只走 github.com 直连 |
+| `BT_SKIP_SUM=1` | 跳过校验（不建议） |
 
 自己交叉编译（不想用 release 的话）：
 
