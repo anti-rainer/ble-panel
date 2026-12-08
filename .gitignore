@@ -1,0 +1,27 @@
+# --- node / vite ---
+node_modules/
+dist/
+.npm-cache/
+.vite/
+
+# --- rust ---
+target/
+
+# --- python ---
+pylibs/
+__pycache__/
+*.py[cod]
+
+# --- local scratch ---
+tmp/
+*.log
+*.png
+
+# --- secrets (device passphrase lives on the device, never in git) ---
+.env
+.env.*
+config.env
+
+# compiled C reference binary
+bt-provision/bt-provision
+

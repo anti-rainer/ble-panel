@@ -1,0 +1,21 @@
+{
+  "name": "jz02-ble-panel",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Web Bluetooth control panel for the JZ02 (MSM8916) 4G Wi-Fi dongle",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0"
+  },
+  "devDependencies": {
+    "@types/web-bluetooth": "^0.0.21",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.7"
+  }
+}

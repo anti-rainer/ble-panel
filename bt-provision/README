@@ -1,0 +1,21 @@
+bt-provision — BLE WiFi provisioning + shell terminal GATT server
+=================================================================
+
+Web client: hosted separately on a secure-origin page (Cloudflare Pages or
+localhost). Open it in Chrome/Edge (PC/Android) or Bluefy/WebBLE (iOS), pick
+the "4G-wifi" device, authenticate with the config.env passphrase.
+
+Change the passphrase:
+  echo "BT_PROV_PASSPHRASE=your-strong-passphrase" > /etc/bt-provision/config.env
+  chmod 600 /etc/bt-provision/config.env
+  systemctl restart bt-provision
+
+After WiFi is provisioned, close the root-shell channel:
+  systemctl disable --now bt-provision
+
+Service / logs:
+  systemctl status bt-provision
+  journalctl -u bt-provision -f
+
+Source lives here (src/ + Makefile) so you can recompile in place:
+  cd /opt/bt-provision && make
