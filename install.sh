@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# btprovd installer â€” one-shot setup for the JZ02 / MSM8916 4G Wi-Fi dongle.
+# btprovd installer â€?one-shot setup for the JZ02 / MSM8916 4G Wi-Fi dongle.
 #
 #   curl -fsSL https://raw.githubusercontent.com/anti-rainer/ble-panel/main/install.sh \
 #     | sudo bash -s -- --pass 'your-passphrase'
@@ -77,7 +77,7 @@ fi
 ARCH="$(uname -m)"
 [ "$ARCH" = "aarch64" ] || die "this build targets aarch64, but the device reports $ARCH"
 command -v systemctl >/dev/null || die "systemd not found"
-command -v nmcli >/dev/null || warn "nmcli not found â€” Wi-Fi control will not work"
+command -v nmcli >/dev/null || warn "nmcli not found â€?Wi-Fi control will not work"
 command -v curl >/dev/null || command -v wget >/dev/null || die "need curl or wget"
 
 # ---------------------------------------------------------------- binary
@@ -109,18 +109,18 @@ else
     for i in 1 2 3 4; do
       if [ "$resume" = "resume" ]; then
         if command -v curl >/dev/null; then
-          curl -fL --connect-timeout 20 --retry 2 --retry-delay 2 -C - -o "$out" "$url" && return 0
+          curl -fsSL --connect-timeout 20 --retry 2 --retry-delay 2 -C - -o "$out" "$url" && return 0
         else
           wget -q -c -O "$out" "$url" && return 0
         fi
       else
         if command -v curl >/dev/null; then
-          curl -fL --connect-timeout 20 --retry 2 --retry-delay 2 -o "$out" "$url" && return 0
+          curl -fsSL --connect-timeout 20 --retry 2 --retry-delay 2 -o "$out" "$url" && return 0
         else
           wget -q -O "$out" "$url" && return 0
         fi
       fi
-      warn "download attempt $i failed, retryingâ€¦"
+      warn "download attempt $i failed, retryingâ€?
       sleep 2
     done
     return 1
@@ -173,7 +173,7 @@ Restart=on-failure
 RestartSec=3
 PrivateTmp=true
 # The BLE terminal gives an authenticated root shell, so the unit must be able
-# to write /etc and /var â€” no ProtectSystem/ReadOnlyPaths here.
+# to write /etc and /var â€?no ProtectSystem/ReadOnlyPaths here.
 
 [Install]
 WantedBy=multi-user.target
@@ -193,7 +193,7 @@ elif [ -f "$CONF" ] && grep -q '^BT_PROV_PASSPHRASE=' "$CONF"; then
 else
   printf 'BT_PROV_PASSPHRASE=%s\n' "$DEFAULT_PASS" > "$CONF"
   chmod 600 "$CONF"
-  warn "no --pass given, wrote the default passphrase '$DEFAULT_PASS' â€” change it!"
+  warn "no --pass given, wrote the default passphrase '$DEFAULT_PASS' â€?change it!"
 fi
 
 # ---------------------------------------------------------------- retire the C backend
@@ -223,7 +223,7 @@ if [ "$DO_START" -eq 1 ]; then
   if systemctl is-active --quiet btprovd.service; then
     ok "btprovd is running"
   else
-    warn "btprovd failed to start â€” recent log:"
+    warn "btprovd failed to start â€?recent log:"
     journalctl -u btprovd -n 20 --no-pager || true
     exit 1
   fi
@@ -240,7 +240,7 @@ if busctl get-property org.bluez /org/bluez/hci0 \
      org.bluez.LEAdvertisingManager1 ActiveInstances 2>/dev/null | grep -qE 'y [1-9]'; then
   printf '  advert  : advertising (BLE discoverable)\n'
 else
-  warn "advert: not advertising â€” check 'journalctl -u btprovd' and that bluetooth.service is running"
+  warn "advert: not advertising â€?check 'journalctl -u btprovd' and that bluetooth.service is running"
 fi
 
 cat <<EOF
