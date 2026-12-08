@@ -1,29 +1,83 @@
 # 410 随身 Wi-Fi 蓝牙控制台
 
-给 **JZ02 V1.0 / 高通 MSM8916（骁龙 410）4G 随身 Wi-Fi** 做的无线上位机：手机或电脑用浏览器，
-通过 **BLE（Web Bluetooth）** 直连设备，看 Wi-Fi 状态、扫描并切换网络、开热点、拖一个 root 终端。
-不用记 IP、不用 SSH、不用装 App。
+[![release](https://github.com/anti-rainer/ble-panel/actions/workflows/release.yml/badge.svg)](https://github.com/anti-rainer/ble-panel/actions/workflows/release.yml)
+[![ci](https://github.com/anti-rainer/ble-panel/actions/workflows/ci.yml/badge.svg)](https://github.com/anti-rainer/ble-panel/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-- 仓库：<https://github.com/anti-rainer/ble-panel>
-- 在线页面：<https://bl.223500.xyz>
+给 **JZ02 V1.0 / 高通 MSM8916（骁龙 410）4G 随身 Wi-Fi** 做的无线上位机：
+手机或电脑用浏览器，通过 **BLE（Web Bluetooth）** 直连设备 —— 看 Wi-Fi 状态、扫描并切换网络、
+开热点，还能拖一个 root 终端出来。不用记 IP、不用 SSH、不用装 App。
 
 ```
 浏览器 (Chrome/Edge)  ──BLE GATT──▶  410 设备上的 btprovd (Rust)
         ▲                                   │ nmcli
         │ HTTPS                             ▼
-Cloudflare Pages (静态前端)            NetworkManager → wlan0
+静态前端（Pages/Vercel）               NetworkManager → wlan0
+```
+
+## 一键部署
+
+### 前端（静态站）
+
+[![Deploy to Cloudflare Pages](https://img.shields.io/badge/Deploy-Cloudflare%20Pages-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://deploy.workers.cloudflare.com/?url=https://github.com/anti-rainer/ble-panel)
+[![Deploy with Vercel](https://img.shields.io/badge/Deploy-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://vercel.com/new/clone?repository-url=https://github.com/anti-rainer/ble-panel&root-directory=web&framework=vite)
+
+两个平台的参数都一样：
+
+| 设置项 | 值 |
+|---|---|
+| Root Directory | `web` |
+| Build Command | `npm run build` |
+| Output Directory | `dist` |
+| Node.js | 20+ |
+
+> Web Bluetooth 只在**安全上下文**可用，所以必须 HTTPS。Pages / Vercel 默认就给你 HTTPS；
+> 本地开发用 `npm run dev` 走 `http://127.0.0.1` 也可以。
+> iOS 请用 Bluefy / WebBLE（Safari 至今不支持 Web Bluetooth）。
+
+### 设备端（一条命令）
+
+设备开机、能 SSH 上去之后，跑这一条就行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/anti-rainer/ble-panel/main/install.sh \
+  | sudo bash -s -- --pass '你的口令'
+```
+
+它会从 [Releases](https://github.com/anti-rainer/ble-panel/releases) 下载静态 aarch64
+二进制，装 `/opt/btprovd/btprovd`，写 systemd 单元、设置口令、停用旧的 C 版服务
+（`bt-provision`），把 `bt-healthcheck` 指到新服务，最后启动并打印状态。**重复执行即升级。**
+
+| 参数 | 作用 |
+|---|---|
+| `--pass <口令>` | 写 `/etc/bt-provision/config.env`（不给且已有配置则保留；都没有则用 `410yyds`） |
+| `--bin <路径>` | 装本地编译的二进制，不联网下载 |
+| `--tag v1.0.0` | 装指定 release，而不是 latest |
+| `--no-start` | 只安装不启动 |
+| `--uninstall` | 停服务、删二进制（保留 `/etc/bt-provision` 里的配置） |
+
+自己交叉编译（不想用 release 的话）：
+
+```bash
+cd backend-rs
+rustup target add aarch64-unknown-linux-musl
+RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes" \
+  cargo build --release --target aarch64-unknown-linux-musl
+scp target/aarch64-unknown-linux-musl/release/btprovd root@<设备IP>:/tmp/
+ssh root@<设备IP> 'bash -s' < install.sh --bin /tmp/btprovd
 ```
 
 ## 目录
 
 | 路径 | 说明 |
 |---|---|
-| `web/` | 前端（Vite + TypeScript + Web Bluetooth），产出 `web/dist` 静态站点 |
-| `backend-rs/` | 设备端后端（Rust，静态 aarch64-musl 单文件二进制 `btprovd`） |
-| `bt-provision/` | 原 C 实现（保留作参考，已被 Rust 版替换） |
-| `check_ble.py` | 端到端 BLE 协议自检脚本（bleak） |
+| `web/` | 前端：Vite + TypeScript + Web Bluetooth + xterm.js |
+| `backend-rs/` | 设备端后端：Rust、静态 aarch64-musl 单文件 `btprovd` |
+| `bt-provision/` | 原 C 实现（保留作参考，已被 Rust 版取代） |
+| `install.sh` | 设备端一键安装 / 升级 / 卸载 |
+| `check_ble.py` | 端到端 BLE 协议自检（bleak） |
 | `term_probe.py` | 终端定向自检（订阅 / resize / Ctrl-L / 多行输出） |
-| `install_backend.sh` | 在设备上安装 systemd 服务 |
+| `.github/workflows/` | `release.yml` 交叉编译并发布二进制；`ci.yml` 编译检查 |
 
 ## 口令与自动登录
 
@@ -32,28 +86,23 @@ Cloudflare Pages (静态前端)            NetworkManager → wlan0
 
 | | 位置 | 说明 |
 |---|---|---|
-| 设备端口令 | `/etc/bt-provision/config.env` 的 `BT_PROV_PASSPHRASE` | 出厂设为 `410yyds`，0600 root only |
-| 前端默认尝试的口令 | `web/src/main.ts` 的 `DEFAULT_PASSPHRASE` | 默认 `410yyds`；构建时可用 `VITE_DEFAULT_PASSPHRASE` 覆盖 |
+| 设备端口令 | `/etc/bt-provision/config.env` 的 `BT_PROV_PASSPHRASE` | 安装脚本写入，0600 root only |
+| 前端默认尝试的口令 | `web/src/main.ts` 的 `DEFAULT_PASSPHRASE` | 默认 `410yyds`，构建时可用 `VITE_DEFAULT_PASSPHRASE` 覆盖 |
 
-改设备密码：
+改密码不用动前端 —— 默认口令认证失败时页面会自动回落到手动输入框：
 
 ```bash
-ssh root@<设备IP> 'printf "BT_PROV_PASSPHRASE=你的新密码\n" > /etc/bt-provision/config.env \
-  && chmod 600 /etc/bt-provision/config.env && systemctl restart btprovd'
+sudo sh -c 'printf "BT_PROV_PASSPHRASE=新密码\n" > /etc/bt-provision/config.env
+            chmod 600 /etc/bt-provision/config.env
+            systemctl restart btprovd'
 ```
 
-> ⚠️ 默认口令是**明文打包进前端 JS** 的，任何人打开页面下载资源都能搜到。
+> ⚠️ 默认口令是**明文打包进前端 JS** 的，任何人下载页面资源都能搜到。
 > 它只省掉一次输入，不构成访问控制。要防人就把设备密码改掉，让网页走手动输入。
 
-改完前端不用动：默认口令会认证失败，页面自动回落到手动输入框（并提示「默认口令不对」）。
-想让网页也免输，就重新构建一次并设置 `VITE_DEFAULT_PASSPHRASE=你的新密码`。
+## BLE 协议
 
-> 注意：默认口令是**明文写进前端 JS 的**，谁都能下载看到。它只是省掉一次输入，
-> 不构成访问控制。真要防别人，改掉设备密码，让网页走手动输入。
-
-## BLE 协议（与原 C 版完全兼容）
-
-服务 UUID `c0de2000-0000-1000-8000-00805f9b34fb`，20 个特征：
+服务 UUID `c0de2000-0000-1000-8000-00805f9b34fb`，20 个特征，与原 C 版完全兼容。
 
 | 特征 | 权限 | 载荷 |
 |---|---|---|
@@ -76,67 +125,38 @@ ssh root@<设备IP> 'printf "BT_PROV_PASSPHRASE=你的新密码\n" > /etc/bt-pro
 状态码：1 认证成功、2 应用中、3 已连上、4 失败、6 认证失败、7 限流锁定、8 已忘记、
 9 热点启动、10 已断开、11 热点失败。
 
-## 设备端部署
+## 终端实现要点
 
-```bash
-# 交叉编译（Windows/macOS/Linux 均可，需要 Rust + aarch64-unknown-linux-musl）
-cd backend-rs
-rustup target add aarch64-unknown-linux-musl
-RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes" \
-  cargo build --release --target aarch64-unknown-linux-musl
+BLE 终端不是「开个 socket 转发」那么简单，几个坑都踩过了：
 
-# 拷到设备
-scp target/aarch64-unknown-linux-musl/release/btprovd root@<设备IP>:/tmp/btprovd
-ssh root@<设备IP> 'bash -s' < ../install_backend.sh
-```
-
-设备通过 USB 网卡暴露管理口（默认 `192.168.68.1` 和 `192.168.70.1`，NetworkManager
-shared 模式），22 端口 root 免密登录（公钥）。
-
-口令在 `/etc/bt-provision/config.env` 的 `BT_PROV_PASSPHRASE`（0600，root only）。
-
-服务：`systemctl status btprovd` / `journalctl -u btprovd -f`。
-`bt-healthcheck.service` 会在 WCN36xx 固件崩掉恢复后把 bluetooth + btprovd 拉回一致状态。
-
-## 前端开发与部署
-
-```bash
-cd web
-npm install
-npm run dev     # http://127.0.0.1:5173
-npm run build   # -> dist/
-npx wrangler pages deploy dist --project-name <你的 Pages 项目名>
-```
-
-Web Bluetooth 需要**安全上下文**：`https://` 或 `localhost`。Cloudflare Pages 默认是 https。
-iOS 需要 Bluefy / WebBLE 浏览器（Safari 至今不支持 Web Bluetooth）。
-
-Pages 上给自定义域加一条 CNAME 指向 `<项目>.pages.dev`（代理开启），再在项目
-Custom domains 里绑定即可。
+1. **通知分片**：单个 GATT 通知最多 `MTU-3` 字节，超过会被 BlueZ 丢弃。PTY 输出按
+   **180 字节**切片（与 C 版一致）。
+2. **首屏提示符会丢**：`StartNotify` 返回时 BlueZ 还没真正订阅上，PTY 立刻打印的 PS1 就没了。
+   后端改成**延迟 300ms 再 spawn bash**。
+3. **前端必须监听 term-out**：漏掉这个监听，界面永远是黑屏。
+4. **写操作要串行**：GATT 栈不接受并发写，连续打字会报
+   `GATT operation already in progress`。前端用 Promise 链排队。
+5. **重画提示符**：订阅后发一个 `Ctrl-L`（`0x0c`），让 readline 重画当前行。
 
 ## 自检
 
 ```bash
 pip install bleak
 python check_ble.py <口令>     # 全量：连接/认证/扫描/已保存/终端
-python term_probe.py <口令>    # 只测终端：订阅 → resize → Ctrl-L → 多行输出
+python term_probe.py <口令>    # 只测终端
 ```
 
-`check_ble.py` 覆盖：连接、20 个特征、wifi-status 读、热点配置读、认证、扫描、已保存网络、
-BLE 终端回显。Windows 的 WinRT 栈偶发 `0x800704C7`（ERROR_CANCELLED），脚本会自动重试。
+两个脚本默认连 `02:00:05:A2:10:39`（读 `BT_ADDR` 环境变量可改）。
+Windows 的 WinRT 栈偶发 `0x800704C7`（ERROR_CANCELLED），脚本会自动重试。
 
-## 终端实现要点
+## 运行开销
 
-BLE 的终端不是「开个 socket 转发」那么简单，几个坑都踩过了：
-
-1. **通知分片**：单个 GATT 通知最多 `MTU-3` 字节，超过会被 BlueZ 丢弃。PTY 输出按
-   **180 字节**切片（与 C 版一致）。
-2. **首屏提示符会丢**：`StartNotify` 返回时 BlueZ 还没真正订阅上，PTY 立刻启动打印的
-   PS1 就没了。后端改成 **延迟 300ms 再 spawn bash**。
-3. **前端必须监听 term-out**：早期版本漏了这个监听，界面永远是黑屏。
-4. **写操作要串行**：GATT 栈不接受并发写，连续打字会报
-   `GATT operation already in progress`。前端用 Promise 链排队。
-5. **重画提示符**：订阅后发一个 `Ctrl-L`（`0x0c`），让 readline 重画当前行。
+| 指标 | C 版 `bt-provision` | Rust 版 `btprovd` |
+|---|---|---|
+| 常驻内存 (RSS) | 3.6 MB（峰值 6.6 MB） | **2.0 MB**（峰值 6.0 MB） |
+| 动态库依赖 | glib / gio / gdbus | 无（静态链接，`VmLib` 8 KB） |
+| 长期运行 | glibc arena 泄漏，VmSize 涨到 7 GB+ | 无泄漏源 |
+| 二进制体积 | 210 KB | 2.0 MB |
 
 ## 已知限制
 
@@ -144,6 +164,12 @@ BLE 的终端不是「开个 socket 转发」那么简单，几个坑都踩过�
 - BLE 吞吐约 1–3 KB/s，终端适合应急排障，不适合跑大输出命令。
 - WCN36xx 固件偶发 `Dog bark timeout` 崩溃，会断 BLE；`bt-healthcheck` 负责恢复。
 - 同时只建议一台手机连 GATT，多设备连会触发 BlueZ 的广告冲突自恢复循环。
-- **系统蓝牙缓存**：设备重启 `btprovd` / `bluetooth` 后，主机（Windows 最明显）可能
-  仍然拿着旧的 GATT 服务表，表现为「连上了但找不到服务」。前端已内置自动断连重试
-  （最多 3 次，每次间隔 700ms）；其他客户端遇到时，断开重连或关开一次系统蓝牙即可。
+- **系统蓝牙缓存**：设备重启 `btprovd` / `bluetooth` 后，主机（Windows 最明显）可能仍拿着
+  旧的 GATT 服务表，表现为「连上了但找不到服务」。前端已内置自动断连重试（最多 3 次，
+  间隔 700ms）；其他客户端遇到时，断开重连或关开一次系统蓝牙即可。
+- 设备端的 USB 管理网口（`192.168.68.1` / `192.168.70.1`，root 22 端口）是原厂镜像的
+  行为，本项目没动它 —— 想彻底避免 SSH，装完就可以把管理口关掉。
+
+## License
+
+MIT

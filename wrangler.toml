@@ -1,0 +1,12 @@
+# Cloudflare Pages deploy config.
+#
+# With Wrangler you can deploy the pre-built site from the repo root:
+#   cd web && npm run build && cd .. && npx wrangler pages deploy
+#
+# For the dashboard / Git integration instead, set:
+#   Root Directory    web
+#   Build Command     npm run build
+#   Output Directory  dist
+name = "ble-panel"
+pages_build_output_dir = "web/dist"
+compatibility_date = "2026-01-01"

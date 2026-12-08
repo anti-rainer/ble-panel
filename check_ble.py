@@ -7,13 +7,14 @@ the BLE terminal.
 """
 
 import asyncio
+import os
 import sys
 import time
 
 from bleak import BleakClient
 
-ADDR = "02:00:05:A2:10:39"
-PASS = sys.argv[1] if len(sys.argv) > 1 else "jz02-4f8c2b7e"
+ADDR = os.environ.get("BT_ADDR", "02:00:05:A2:10:39")
+PASS = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BT_PASS", "410yyds")
 
 AUTH = "c0de2001-0000-1000-8000-00805f9b34fb"
 SSID = "c0de2002-0000-1000-8000-00805f9b34fb"
