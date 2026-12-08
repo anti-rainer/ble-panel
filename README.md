@@ -4,6 +4,9 @@
 通过 **BLE（Web Bluetooth）** 直连设备，看 Wi-Fi 状态、扫描并切换网络、开热点、拖一个 root 终端。
 不用记 IP、不用 SSH、不用装 App。
 
+- 仓库：<https://github.com/anti-rainer/ble-panel>
+- 在线页面：<https://bl.223500.xyz>
+
 ```
 浏览器 (Chrome/Edge)  ──BLE GATT──▶  410 设备上的 btprovd (Rust)
         ▲                                   │ nmcli
@@ -17,8 +20,9 @@ Cloudflare Pages (静态前端)            NetworkManager → wlan0
 |---|---|
 | `web/` | 前端（Vite + TypeScript + Web Bluetooth），产出 `web/dist` 静态站点 |
 | `backend-rs/` | 设备端后端（Rust，静态 aarch64-musl 单文件二进制 `btprovd`） |
-| `bt410/bt-provision/` | 原 C 实现（保留作参考，已被 Rust 版替换） |
+| `bt-provision/` | 原 C 实现（保留作参考，已被 Rust 版替换） |
 | `check_ble.py` | 端到端 BLE 协议自检脚本（bleak） |
+| `term_probe.py` | 终端定向自检（订阅 / resize / Ctrl-L / 多行输出） |
 | `install_backend.sh` | 在设备上安装 systemd 服务 |
 
 ## 口令与自动登录
@@ -34,9 +38,12 @@ Cloudflare Pages (静态前端)            NetworkManager → wlan0
 改设备密码：
 
 ```bash
-ssh root@192.168.68.1 'printf "BT_PROV_PASSPHRASE=你的新密码\n" > /etc/bt-provision/config.env \
+ssh root@<设备IP> 'printf "BT_PROV_PASSPHRASE=你的新密码\n" > /etc/bt-provision/config.env \
   && chmod 600 /etc/bt-provision/config.env && systemctl restart btprovd'
 ```
+
+> ⚠️ 默认口令是**明文打包进前端 JS** 的，任何人打开页面下载资源都能搜到。
+> 它只省掉一次输入，不构成访问控制。要防人就把设备密码改掉，让网页走手动输入。
 
 改完前端不用动：默认口令会认证失败，页面自动回落到手动输入框（并提示「默认口令不对」）。
 想让网页也免输，就重新构建一次并设置 `VITE_DEFAULT_PASSPHRASE=你的新密码`。
@@ -79,9 +86,12 @@ RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes" \
   cargo build --release --target aarch64-unknown-linux-musl
 
 # 拷到设备
-scp target/aarch64-unknown-linux-musl/release/btprovd root@192.168.68.1:/tmp/btprovd
-ssh root@192.168.68.1 'bash -s' < ../install_backend.sh
+scp target/aarch64-unknown-linux-musl/release/btprovd root@<设备IP>:/tmp/btprovd
+ssh root@<设备IP> 'bash -s' < ../install_backend.sh
 ```
+
+设备通过 USB 网卡暴露管理口（默认 `192.168.68.1` 和 `192.168.70.1`，NetworkManager
+shared 模式），22 端口 root 免密登录（公钥）。
 
 口令在 `/etc/bt-provision/config.env` 的 `BT_PROV_PASSPHRASE`（0600，root only）。
 
@@ -95,28 +105,38 @@ cd web
 npm install
 npm run dev     # http://127.0.0.1:5173
 npm run build   # -> dist/
-npx wrangler pages deploy dist --project-name jz02-ble-panel
+npx wrangler pages deploy dist --project-name <你的 Pages 项目名>
 ```
-
-已部署：
-
-- 生产地址：<https://jz02-ble-panel.pages.dev>
-- 自定义域：<https://bl.223500.xyz>（Cloudflare Pages，项目 `jz02-ble-panel`，
-  账户 `80193b9f…ecccd`，zone `223500.xyz` 里的 CNAME 指向
-  `jz02-ble-panel.pages.dev`）
 
 Web Bluetooth 需要**安全上下文**：`https://` 或 `localhost`。Cloudflare Pages 默认是 https。
 iOS 需要 Bluefy / WebBLE 浏览器（Safari 至今不支持 Web Bluetooth）。
+
+Pages 上给自定义域加一条 CNAME 指向 `<项目>.pages.dev`（代理开启），再在项目
+Custom domains 里绑定即可。
 
 ## 自检
 
 ```bash
 pip install bleak
-python check_ble.py <口令>
+python check_ble.py <口令>     # 全量：连接/认证/扫描/已保存/终端
+python term_probe.py <口令>    # 只测终端：订阅 → resize → Ctrl-L → 多行输出
 ```
 
-覆盖：连接、20 个特征、wifi-status 读、热点配置读、认证、扫描、已保存网络、
+`check_ble.py` 覆盖：连接、20 个特征、wifi-status 读、热点配置读、认证、扫描、已保存网络、
 BLE 终端回显。Windows 的 WinRT 栈偶发 `0x800704C7`（ERROR_CANCELLED），脚本会自动重试。
+
+## 终端实现要点
+
+BLE 的终端不是「开个 socket 转发」那么简单，几个坑都踩过了：
+
+1. **通知分片**：单个 GATT 通知最多 `MTU-3` 字节，超过会被 BlueZ 丢弃。PTY 输出按
+   **180 字节**切片（与 C 版一致）。
+2. **首屏提示符会丢**：`StartNotify` 返回时 BlueZ 还没真正订阅上，PTY 立刻启动打印的
+   PS1 就没了。后端改成 **延迟 300ms 再 spawn bash**。
+3. **前端必须监听 term-out**：早期版本漏了这个监听，界面永远是黑屏。
+4. **写操作要串行**：GATT 栈不接受并发写，连续打字会报
+   `GATT operation already in progress`。前端用 Promise 链排队。
+5. **重画提示符**：订阅后发一个 `Ctrl-L`（`0x0c`），让 readline 重画当前行。
 
 ## 已知限制
 
