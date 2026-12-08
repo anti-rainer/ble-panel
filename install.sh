@@ -14,6 +14,12 @@
 #   --uninstall     stop the service and remove the binary (keeps config)
 #   -h, --help      this text
 #
+# Environment:
+#   BT_GH_PROXY     prefix for GitHub URLs, for slow/unreachable links, e.g.
+#                   BT_GH_PROXY=https://ghfast.top/
+#   BT_REPO         override the GitHub repo (default anti-rainer/ble-panel)
+#   BT_SKIP_SUM     set to 1 to skip the SHA256SUMS check
+#
 # Runs as root on the device. Idempotent: safe to re-run to upgrade.
 
 set -euo pipefail
@@ -85,18 +91,62 @@ if [ -n "$BIN_SRC" ]; then
   [ -f "$BIN_SRC" ] || die "no such file: $BIN_SRC"
   install -m 0755 "$BIN_SRC" "${BIN}.new"
 else
+  PROXY="${BT_GH_PROXY:-}"
   if [ "$TAG" = "latest" ]; then
-    URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
+    BASE="https://github.com/${REPO}/releases/latest/download"
   else
-    URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
+    BASE="https://github.com/${REPO}/releases/download/${TAG}"
   fi
+  URL="${PROXY}${BASE}/${ASSET}"
+  SUM_URL="${PROXY}${BASE}/SHA256SUMS"
+
   log "downloading $URL"
-  if command -v curl >/dev/null; then
-    curl -fsSL --retry 3 -o "${TMP}/btprovd" "$URL" || die "download failed"
-  else
-    wget -q -O "${TMP}/btprovd" "$URL" || die "download failed"
-  fi
+  # The dongle is often on a slow link: resume on retry instead of restarting,
+  # and always verify the checksum when the release provides one.
+  fetch() {  # fetch <url> <out> [resume]
+    local url="$1" out="$2" resume="${3:-}"
+    local i
+    for i in 1 2 3 4; do
+      if [ "$resume" = "resume" ]; then
+        if command -v curl >/dev/null; then
+          curl -fL --connect-timeout 20 --retry 2 --retry-delay 2 -C - -o "$out" "$url" && return 0
+        else
+          wget -q -c -O "$out" "$url" && return 0
+        fi
+      else
+        if command -v curl >/dev/null; then
+          curl -fL --connect-timeout 20 --retry 2 --retry-delay 2 -o "$out" "$url" && return 0
+        else
+          wget -q -O "$out" "$url" && return 0
+        fi
+      fi
+      warn "download attempt $i failed, retrying…"
+      sleep 2
+    done
+    return 1
+  }
+
+  fetch "$URL" "${TMP}/btprovd" resume || die "download failed (slow network? try BT_GH_PROXY=https://ghfast.top/)"
   [ -s "${TMP}/btprovd" ] || die "downloaded file is empty"
+
+  if [ "${BT_SKIP_SUM:-0}" != "1" ]; then
+    if fetch "$SUM_URL" "${TMP}/SHA256SUMS"; then
+      expected="$(grep -E "[[:space:]]${ASSET}\$" "${TMP}/SHA256SUMS" | awk '{print $1}')"
+      if [ -n "$expected" ]; then
+        actual="$(sha256sum "${TMP}/btprovd" | awk '{print $1}')"
+        if [ "$expected" != "$actual" ]; then
+          rm -f "${TMP}/btprovd"
+          die "checksum mismatch (expected $expected, got $actual)"
+        fi
+        ok "sha256 verified"
+      else
+        warn "SHA256SUMS has no entry for $ASSET, skipping check"
+      fi
+    else
+      warn "SHA256SUMS not available, skipping check"
+    fi
+  fi
+
   install -m 0755 "${TMP}/btprovd" "${BIN}.new"
 fi
 
