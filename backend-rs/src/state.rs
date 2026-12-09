@@ -16,7 +16,7 @@ use zvariant::{OwnedValue, Value};
 
 pub const SVC_UUID: &str = "c0de2000-0000-1000-8000-00805f9b34fb";
 
-pub const UUIDS: [&str; 23] = [
+pub const UUIDS: [&str; 25] = [
     "c0de2001-0000-1000-8000-00805f9b34fb", // auth
     "c0de2002-0000-1000-8000-00805f9b34fb", // ssid
     "c0de2003-0000-1000-8000-00805f9b34fb", // psk
@@ -40,6 +40,8 @@ pub const UUIDS: [&str; 23] = [
     "c0de2015-0000-1000-8000-00805f9b34fb", // sysinfo (JSON)
     "c0de2016-0000-1000-8000-00805f9b34fb", // services (JSON)
     "c0de2017-0000-1000-8000-00805f9b34fb", // service control (write)
+    "c0de2018-0000-1000-8000-00805f9b34fb", // usb status (JSON)
+    "c0de2019-0000-1000-8000-00805f9b34fb", // usb mode control (write)
 ];
 
 pub const IDX_AUTH: usize = 0;
@@ -65,15 +67,17 @@ pub const IDX_HOT_CONFIG: usize = 19;
 pub const IDX_SYSINFO: usize = 20;
 pub const IDX_SERVICES: usize = 21;
 pub const IDX_SVC_CTRL: usize = 22;
-pub const NUM_CHARS: usize = 23;
+pub const IDX_USB: usize = 23;
+pub const IDX_USB_CTRL: usize = 24;
+pub const NUM_CHARS: usize = 25;
 
 pub fn char_flags(idx: usize) -> Vec<String> {
     let f: &[&str] = match idx {
         IDX_AUTH | IDX_SSID | IDX_PSK | IDX_SCAN | IDX_APPLY | IDX_FORGET | IDX_TERM_IN
         | IDX_TERM_CTRL | IDX_HOT_SSID | IDX_HOT_PSK | IDX_HOT_ENABLE | IDX_HOT_AUTOSTART
-        | IDX_DISCONNECT | IDX_SVC_CTRL => &["write"],
+        | IDX_DISCONNECT | IDX_SVC_CTRL | IDX_USB_CTRL => &["write"],
         IDX_STATUS | IDX_SCAN_RESULTS | IDX_WIFI_STATUS | IDX_KNOWN | IDX_TERM_OUT
-        | IDX_SYSINFO => &["read", "notify"],
+        | IDX_SYSINFO | IDX_USB => &["read", "notify"],
         IDX_SERVICES => &["read", "notify", "write"],
         IDX_INFO => &["read"],
         IDX_HOT_CONFIG => &["read"],
@@ -96,6 +100,8 @@ pub const STATUS_WIFI_DISCONNECTED: u8 = 10;
 pub const STATUS_HOTSPOT_FAILED: u8 = 11;
 pub const STATUS_SERVICE_OK: u8 = 12;
 pub const STATUS_SERVICE_FAILED: u8 = 13;
+pub const STATUS_USB_OK: u8 = 14;
+pub const STATUS_USB_FAILED: u8 = 15;
 
 pub const ADVERTISED_NAME: &str = "4G-wifi";
 pub const NM_PROFILE: &str = "btprov";
@@ -172,6 +178,7 @@ pub struct NotifyFlags {
     pub term: AtomicBool,
     pub sysinfo: AtomicBool,
     pub services: AtomicBool,
+    pub usb: AtomicBool,
 }
 
 impl NotifyFlags {
@@ -184,6 +191,7 @@ impl NotifyFlags {
             IDX_TERM_OUT => self.term.load(Ordering::Relaxed),
             IDX_SYSINFO => self.sysinfo.load(Ordering::Relaxed),
             IDX_SERVICES => self.services.load(Ordering::Relaxed),
+            IDX_USB => self.usb.load(Ordering::Relaxed),
             _ => false,
         }
     }
@@ -197,6 +205,7 @@ impl NotifyFlags {
             IDX_TERM_OUT => &self.term,
             IDX_SYSINFO => &self.sysinfo,
             IDX_SERVICES => &self.services,
+            IDX_USB => &self.usb,
             _ => return,
         };
         a.store(on, Ordering::Relaxed);

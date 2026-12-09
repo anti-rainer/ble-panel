@@ -12,12 +12,14 @@ import {
   type ServiceUnit,
   type StatusEvent,
   type SysInfo,
+  type UsbStatus,
   type WifiStatus,
 } from "./ble";
 import { esc } from "./format";
-import { sysDetailHtml, unitLabel } from "./sysview";
+import { deviceCardHtml, resourceCardHtml, servicesCard, unitLabel, usbCardHtml } from "./sysview";
 
 type Tab = "wifi" | "hotspot" | "sys" | "term";
+type SysTab = "device" | "resource" | "service" | "usb";
 
 /**
  * 出厂默认口令。连上设备后先用它自动认证，免掉每次手输。
@@ -44,6 +46,9 @@ let services: ServiceUnit[] = [];
 let servicesAll = false;
 let sysBusy = false;
 let svcBusy = "";
+let sysSub: SysTab = "device";
+let usbStatus: UsbStatus | null = null;
+let usbBusy = false;
 let term: Terminal | null = null;
 let fitAddon: FitAddon | null = null;
 let termPing: number | null = null;
@@ -258,21 +263,100 @@ function renderSysPanel() {
   const panel = $("#panel-sys");
   if (!panel) return;
 
-  if (sysBusy && !sysinfo) {
-    panel.innerHTML = `<div class="card"><div class="auth-busy"><span class="dot busy"></span>正在从设备读取系统信息…</div></div>`;
-    return;
+  if (!panel.dataset.init) {
+    panel.dataset.init = "1";
+    panel.innerHTML = `
+      <div class="subtabs" role="tablist">
+        <button class="subtab active" data-subtab="device">设备</button>
+        <button class="subtab" data-subtab="resource">资源</button>
+        <button class="subtab" data-subtab="service">服务</button>
+        <button class="subtab" data-subtab="usb">USB</button>
+      </div>
+      <div id="sys-body" class="sys-body"></div>`;
   }
-  if (!sysinfo) {
-    panel.innerHTML = `<div class="card"><p class="muted">还没有读取到系统信息。</p>
-      <button class="btn primary" data-act="sys-refresh">读取</button></div>`;
-    return;
-  }
+  document
+    .querySelectorAll<HTMLElement>(".subtab")
+    .forEach((el) => el.classList.toggle("active", el.dataset.subtab === sysSub));
 
-  panel.innerHTML = sysDetailHtml(sysinfo, services, {
-    busy: sysBusy,
-    busyUnit: svcBusy,
-    all: servicesAll,
-  });
+  const body = $("#sys-body");
+  if (!body) return;
+
+  const loading = `<div class="card"><div class="auth-busy"><span class="dot busy"></span>正在从设备读取…</div></div>`;
+  const empty = `<div class="card"><p class="muted">还没有读取到数据。</p>
+    <button class="btn primary" data-act="sys-refresh">读取</button></div>`;
+
+  switch (sysSub) {
+    case "device":
+      body.innerHTML = sysinfo ? deviceCardHtml(sysinfo, sysBusy) : sysBusy ? loading : empty;
+      break;
+    case "resource":
+      body.innerHTML = sysinfo ? resourceCardHtml(sysinfo) : sysBusy ? loading : empty;
+      break;
+    case "service":
+      body.innerHTML = sysBusy && !services.length
+        ? loading
+        : servicesCard(services, { busy: sysBusy, busyUnit: svcBusy, all: servicesAll });
+      break;
+    case "usb":
+      body.innerHTML = usbCardHtml(usbStatus, usbBusy);
+      break;
+  }
+}
+
+async function loadUsb() {
+  if (usbBusy) return;
+  usbBusy = true;
+  renderSysPanel();
+  try {
+    usbStatus = await client.getUsbStatus();
+  } catch (err) {
+    toast(toErr(err), "err");
+  } finally {
+    usbBusy = false;
+    renderSysPanel();
+  }
+}
+
+async function switchUsbMode(mode: number) {
+  const labels: Record<number, string> = { 1: "RNDIS", 2: "NCM", 3: "RNDIS + NCM", 4: "USB Host" };
+  usbBusy = true;
+  renderSysPanel();
+  try {
+    toast(`正在切到 ${labels[mode] ?? mode}…`, "info");
+    await client.setUsbMode(mode);
+    toast(`已切换到 ${labels[mode] ?? mode}`, "ok");
+  } catch (err) {
+    toast(toErr(err), "err");
+  } finally {
+    usbBusy = false;
+    try {
+      usbStatus = await client.getUsbStatus();
+    } catch {
+      /* the link may be re-enumerating; keep the old snapshot */
+    }
+    renderSysPanel();
+  }
+}
+
+function confirmUsbHost() {
+  openModal(
+    `<h3>切到 USB Host 模式？</h3>
+     <p class="hint">
+       设备会从「USB 从设备」变成「USB 主机」。本机的 USB 网卡会消失，
+       SSH / 网页都要靠这个蓝牙连接。<br><br>
+       再从 Host 切回网络模式时，设备可能需要重启一次才能恢复。
+     </p>
+     <div class="modal-actions">
+       <button class="btn ghost" data-act="modal-cancel">取消</button>
+       <button class="btn danger" data-act="usb-host-confirm">我确定，切到 Host</button>
+     </div>`,
+    (root) => {
+      root.querySelector("[data-act=usb-host-confirm]")?.addEventListener("click", () => {
+        closeModal();
+        void switchUsbMode(4);
+      });
+    },
+  );
 }
 
 async function loadSys() {
@@ -467,6 +551,7 @@ function setTab(next: Tab) {
   if (next === "sys") {
     renderSysPanel();
     if (!sysinfo && !sysBusy) void loadSys();
+    if (sysSub === "usb" && !usbStatus && !usbBusy) void loadUsb();
   }
   if (next === "term") {
     renderTermPanel();
@@ -726,6 +811,14 @@ document.addEventListener("click", (event) => {
     setTab(tabBtn.dataset.tab as Tab);
     return;
   }
+  const subBtn = target.closest<HTMLElement>("[data-subtab]");
+  if (subBtn) {
+    sysSub = subBtn.dataset.subtab as SysTab;
+    renderSysPanel();
+    if (!sysinfo && !sysBusy) void loadSys();
+    if (sysSub === "usb" && !usbStatus && !usbBusy) void loadUsb();
+    return;
+  }
   const el = target.closest<HTMLElement>("[data-act]");
   if (!el) return;
   const act = el.dataset.act!;
@@ -761,6 +854,15 @@ document.addEventListener("click", (event) => {
       const svc = el.dataset.svc as "start" | "stop" | "restart" | "enable" | "disable";
       const unit = el.dataset.unit ?? "";
       if (unit) void runServiceAction(svc, unit);
+      break;
+    }
+    case "usb-refresh":
+      void loadUsb();
+      break;
+    case "usb-mode": {
+      const mode = Number(el.dataset.mode ?? 0);
+      if (mode === 4) confirmUsbHost();
+      else if (mode) void switchUsbMode(mode);
       break;
     }
     case "net": {
@@ -896,6 +998,7 @@ client.addEventListener("disconnected", () => {
   authed = false;
   sysinfo = null;
   services = [];
+  usbStatus = null;
   setTopStatus("蓝牙已断开", "off");
   if ($("#panel-wifi")) showDisconnected();
   else renderConnect();

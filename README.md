@@ -96,6 +96,8 @@ ssh root@<设备IP> 'bash -s' < install.sh --bin /tmp/btprovd
 | `check_ble.py` | 端到端 BLE 协议自检（bleak） |
 | `term_probe.py` | 终端定向自检（订阅 / resize / Ctrl-L / 多行输出） |
 | `sys_probe.py` | 系统信息 / 服务列表 / 服务操作自检 |
+| `usb_probe.py` / `usb_switch.py` | USB 模式读取 / 单次切换 |
+| `ble_shell.py` | 通过 BLE 终端跑 shell 命令（USB 断网时的救命通道） |
 | `.github/workflows/` | `release.yml` 交叉编译并发布二进制；`ci.yml` 编译检查 |
 
 ## 口令与自动登录
@@ -143,9 +145,12 @@ sudo sh -c 'printf "BT_PROV_PASSPHRASE=新密码\n" > /etc/bt-provision/config.e
 | `…2015` sysinfo | read/notify | 系统信息 JSON（分片流） |
 | `…2016` services | read/notify/write | systemd 单元 JSON（分片流）；写非 0 字节 = 要全量 |
 | `…2017` service-control | write | `[action][unit]`，action: 1 start / 2 stop / 3 restart / 4 enable / 5 disable |
+| `…2018` usb | read/notify | USB gadget 状态 JSON（分片流） |
+| `…2019` usb-control | write | `[mode]`，1 rndis / 2 ncm / 3 both / 4 host / 5 device |
 
 状态码：1 认证成功、2 应用中、3 已连上、4 失败、6 认证失败、7 限流锁定、8 已忘记、
-9 热点启动、10 已断开、11 热点失败、12 服务操作成功、13 服务操作失败。
+9 热点启动、10 已断开、11 热点失败、12 服务操作成功、13 服务操作失败、
+14 USB 切换成功、15 USB 切换失败。
 
 ### 分片传输
 
@@ -182,6 +187,42 @@ Web Bluetooth 实现都做 Read Blob。所以约定成流：
 - `btprovd.service` 不允许 stop/restart/disable（会当场切断 BLE 链路），要动它请用 `install.sh`。
 - `bluetooth / dbus / systemd-logind` 标记为受保护单元，网页上按钮置灰。
 
+## USB 模式
+
+设备的 USB 口是一个 configfs gadget（`g1`，`ci_hdrc.0`），里面有 `rndis` / `ncm` /
+`ffs.adb` / `acm` 四个功能。网页上可以只开某一个网络功能，或者把整个口翻成 USB 主机。
+
+| 模式 | 效果 |
+|---|---|
+| RNDIS | 只有 `usb0`（192.168.68.1）。Windows 免驱；Linux/macOS 要驱动 |
+| NCM | 只有 `usb1`（192.168.70.1）。Linux/macOS 原生，Windows 10+ 免驱 |
+| 双模（默认） | 两个口都在，兼容性最好 |
+| USB Host | 设备变成 USB 主机，可以接 U 盘/网卡；**本机再也连不上它** |
+
+adbd 和串口控制台（`acm`）在任何网络模式下都保留。
+
+### 模式是持久化的
+
+选过的模式写进 `/etc/bt-provision/usb-mode`（0600），
+**重启后依然保持**，不会被固件的默认 `RNDIS+NCM` 覆盖。启动日志里能看到：
+
+```
+btprovd::usb] usb: restoring saved mode 'rndis'
+btprovd::usb] usb: USB network switched to RNDIS
+```
+
+### 切到 USB Host 的代价
+
+这是唯一会把自己锁在门外的操作：
+
+1. Host 模式下本机的 USB 网卡消失，SSH / 网页都断了 —— **只剩蓝牙**。
+2. 这时候还能用 `ble_shell.py` 通过 BLE 终端敲命令，或者用网页的 USB 标签切回来。
+3. 从 Host 切回网络模式，这颗 SoC 的控制器有时不肯重新绑定 UDC（`Resource busy`）。
+   后端会尝试重新 probe `ci_hdrc` 平台驱动；仍失败就**自动重启设备**，
+   重启后按保存的模式起来。所以「切回」可能表现为蓝牙断 60 秒左右。
+
+想彻底稳：切 Host 之前想清楚，或者直接在设备上插 U 盘、别用它当网络口。
+
 ## 终端实现要点
 
 BLE 终端不是「开个 socket 转发」那么简单，几个坑都踩过了：
@@ -202,6 +243,9 @@ pip install bleak
 python check_ble.py <口令>     # 全量：连接/认证/扫描/已保存/终端
 python term_probe.py <口令>    # 只测终端
 python sys_probe.py <口令>     # 系统信息 / 服务列表 / 启停 / 非法单元名
+python usb_probe.py <口令>     # USB 状态（加 --switch 会走一遍所有模式）
+python usb_switch.py 3         # 单次切到双模（1 rndis / 2 ncm / 3 both / 4 host）
+python ble_shell.py -- "ip -br addr"   # 用 BLE 终端跑命令
 ```
 
 两个脚本默认连 `02:00:05:A2:10:39`（读 `BT_ADDR` 环境变量可改）。

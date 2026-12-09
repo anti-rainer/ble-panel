@@ -50,6 +50,8 @@ export const UUID = {
   sysinfo: C("15"),
   services: C("16"),
   svcControl: C("17"),
+  usb: C("18"),
+  usbControl: C("19"),
 } as const;
 
 type CharKey = Exclude<keyof typeof UUID, "service">;
@@ -113,6 +115,26 @@ export const SVC = {
   DISABLE: 5,
 } as const;
 
+export const USB_MODES = {
+  RNDIS: 1,
+  NCM: 2,
+  BOTH: 3,
+  HOST: 4,
+  DEVICE: 5,
+} as const;
+
+export interface UsbStatus {
+  mode: string;
+  saved: string;
+  role: string;
+  udc: string;
+  speed: string;
+  state: string;
+  functions: string[];
+  nets: Array<{ n: string; ip: string; up: boolean }>;
+  caps: { rndis: boolean; ncm: boolean; host: boolean };
+}
+
 interface ScanPacket extends ScanItem {
   flags: number;
   end: boolean;
@@ -139,6 +161,8 @@ export const STATUS = {
   HOTSPOT_FAILED: 11,
   SERVICE_OK: 12,
   SERVICE_FAILED: 13,
+  USB_OK: 14,
+  USB_FAILED: 15,
 } as const;
 
 export class BleError extends Error {
@@ -616,6 +640,29 @@ export class ProvisionClient extends EventTarget {
     await this.enqueue("svcControl", payload);
     const code = await waiter;
     if (code !== STATUS.SERVICE_OK) throw new BleError(this.lastMessage || "操作失败", code);
+  }
+
+  // ----------------------------------------------------------------- usb
+
+  async getUsbStatus(): Promise<UsbStatus> {
+    const waiter = this.beginStream("usb", 20000);
+    try {
+      await this.rearm("usb");
+    } catch (err) {
+      throw translate(err);
+    }
+    return ProvisionClient.decodeJson<UsbStatus>(await waiter);
+  }
+
+  /**
+   * Switch the gadget mode. Leaving host mode can take the backend up to ~40 s
+   * (it re-probes the controller), and may end with a reboot.
+   */
+  async setUsbMode(mode: number): Promise<void> {
+    const waiter = this.waitStatus([STATUS.USB_OK, STATUS.USB_FAILED], 120000);
+    await this.enqueue("usbControl", new Uint8Array([mode]));
+    const code = await waiter;
+    if (code !== STATUS.USB_OK) throw new BleError(this.lastMessage || "切换失败", code);
   }
 
   // ------------------------------------------------------------ terminal

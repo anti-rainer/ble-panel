@@ -9,6 +9,7 @@ mod gatt;
 mod state;
 mod sysinfo;
 mod term;
+mod usb;
 mod wifi;
 
 use std::collections::HashMap;
@@ -178,6 +179,10 @@ async fn main() -> Result<()> {
     }
 
     log::info!("btprovd ready: service {SVC_UUID}");
+
+    // Re-apply the USB mode the user last selected (it survives reboots).
+    usb::apply_persisted_at_boot();
+
     futures_util::future::pending::<()>().await;
     Ok(())
 }

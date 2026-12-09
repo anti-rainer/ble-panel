@@ -161,6 +161,10 @@ impl CharIface {
                 // full one is streamed by writing a non-zero byte.
                 sysinfo::services_json(false).await.into_bytes()
             }
+            IDX_USB => {
+                self.ensure_auth()?;
+                crate::usb::status_json().into_bytes()
+            }
             _ => return Err(fdo::Error::NotSupported("write-only".into())),
         };
         Ok(bytes)
@@ -363,6 +367,34 @@ impl CharIface {
                 });
                 Ok(())
             }
+            IDX_USB_CTRL => {
+                self.ensure_auth()?;
+                let mode = *value
+                    .first()
+                    .ok_or_else(|| fdo::Error::InvalidArgs("empty usb mode".into()))?;
+                let ctx = self.ctx.clone();
+                ctx.emit_status(STATUS_APPLYING, "switching usb mode").await;
+                tokio::spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || crate::usb::apply(mode))
+                        .await
+                        .unwrap_or_else(|e| Err(format!("usb task failed: {e}")));
+                    match result {
+                        Ok(msg) => {
+                            log::info!("usb: {msg}");
+                            ctx.emit_status(STATUS_USB_OK, &msg).await;
+                        }
+                        Err(e) => {
+                            log::warn!("usb switch failed: {e}");
+                            ctx.emit_status(STATUS_USB_FAILED, &e).await;
+                        }
+                    }
+                    // give NetworkManager a moment, then push the new state
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    let json = crate::usb::status_json().into_bytes();
+                    ctx.emit_value(IDX_USB, json).await;
+                });
+                Ok(())
+            }
             IDX_SERVICES => {
                 // Writing a non-zero byte asks for the *full* unit list; the
                 // notify stream is then re-sent with every unit.
@@ -437,6 +469,14 @@ impl CharIface {
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     let json = sysinfo::services_json(false).await.into_bytes();
                     emit_chunked(ctx, IDX_SERVICES, json).await;
+                });
+            }
+            IDX_USB => {
+                let ctx = self.ctx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    let json = crate::usb::status_json().into_bytes();
+                    emit_chunked(ctx, IDX_USB, json).await;
                 });
             }
             _ => {}
