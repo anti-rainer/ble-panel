@@ -7,6 +7,7 @@
 
 mod gatt;
 mod state;
+mod sysinfo;
 mod term;
 mod wifi;
 

@@ -67,8 +67,9 @@ async def main():
         check("connect", client.is_connected, f"mtu={client.mtu_size}")
 
         uuids = {c.uuid.lower() for s in client.services for c in s.characteristics}
-        check("service has 20 characteristics", len([u for u in uuids if u.startswith("c0de20")]) == 20,
-              f"found {len([u for u in uuids if u.startswith('c0de20')])}")
+        custom = [u for u in uuids if u.startswith("c0de20")]
+        check("service exposes the custom characteristics", len(custom) >= 23,
+              f"found {len(custom)}")
 
         raw = await client.read_gatt_char(WIFI_STATUS)
         connected, ssid, ip, hotspot = wifi_status(bytes(raw))

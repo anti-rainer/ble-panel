@@ -47,6 +47,9 @@ export const UUID = {
   hotspotAutostart: C("12"),
   wifiDisconnect: C("13"),
   hotspotConfig: C("14"),
+  sysinfo: C("15"),
+  services: C("16"),
+  svcControl: C("17"),
 } as const;
 
 type CharKey = Exclude<keyof typeof UUID, "service">;
@@ -68,6 +71,47 @@ export interface StatusEvent {
   code: number;
   message: string;
 }
+
+export interface SysInfo {
+  host: string;
+  model: string;
+  soc: string;
+  os: string;
+  kernel: string;
+  build: string;
+  arch: string;
+  uptime: number;
+  cpu: { n: number; part: string; load: [string, string, string]; temp: number };
+  mem: { t: number; a: number; f: number; c: number; b: number };
+  swap: { t: number; f: number };
+  disk: { t: number; u: number; a: number };
+  thermal: Array<{ z: string; t: number }>;
+  bt: { addr: string };
+  mid: string;
+  net: Array<{ n: string; s: string; ip: string }>;
+}
+
+export interface ServiceUnit {
+  n: string;
+  a: string;
+  s: string;
+  e: string;
+  d: string;
+  p: boolean;
+}
+
+export interface ServiceList {
+  all: boolean;
+  units: ServiceUnit[];
+}
+
+export const SVC = {
+  START: 1,
+  STOP: 2,
+  RESTART: 3,
+  ENABLE: 4,
+  DISABLE: 5,
+} as const;
 
 interface ScanPacket extends ScanItem {
   flags: number;
@@ -93,6 +137,8 @@ export const STATUS = {
   HOTSPOT_ACTIVE: 9,
   WIFI_DISCONNECTED: 10,
   HOTSPOT_FAILED: 11,
+  SERVICE_OK: 12,
+  SERVICE_FAILED: 13,
 } as const;
 
 export class BleError extends Error {
@@ -159,6 +205,16 @@ export class ProvisionClient extends EventTarget {
   private statusWaiters: StatusWaiter[] = [];
   /** Serialises GATT writes: the stack rejects overlapping operations. */
   private writeChain: Promise<void> = Promise.resolve();
+  /** In-flight chunked JSON transfers (sysinfo / services). */
+  private streams = new Map<
+    CharKey,
+    {
+      chunks: Uint8Array[];
+      timer: number;
+      resolve: (out: Uint8Array) => void;
+      reject: (err: Error) => void;
+    }
+  >();
 
   static available(): boolean {
     return typeof navigator !== "undefined" && "bluetooth" in navigator;
@@ -225,7 +281,7 @@ export class ProvisionClient extends EventTarget {
     }
 
     // 特征拿到一半（系统缓存了不完整的服务表）时，同样重连一次再说。
-    if (this.chars.size < 18 && attempt < 3) {
+    if (this.chars.size < 20 && attempt < 3) {
       device.gatt?.disconnect();
       await delay(700);
       return this.connect(device, attempt + 1);
@@ -294,9 +350,43 @@ export class ProvisionClient extends EventTarget {
       case "termOut":
         this.dispatchEvent(new CustomEvent<Uint8Array>("term", { detail: bytes }));
         break;
+      case "sysinfo":
+      case "services":
+        this.feedStream(key, bytes);
+        break;
       default:
         break;
     }
+  }
+
+  /** Chunked JSON stream: [flags][payload...], flags bit0 = last chunk. */
+  private feedStream(key: CharKey, bytes: Uint8Array): void {
+    const stream = this.streams.get(key);
+    if (!stream) return;
+    if (bytes.length > 1) stream.chunks.push(bytes.slice(1));
+    if ((bytes[0] ?? 0) & 1) {
+      this.streams.delete(key);
+      window.clearTimeout(stream.timer);
+      let total = 0;
+      for (const c of stream.chunks) total += c.length;
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const c of stream.chunks) {
+        out.set(c, off);
+        off += c.length;
+      }
+      stream.resolve(out);
+    }
+  }
+
+  private beginStream(key: CharKey, timeoutMs: number): Promise<Uint8Array> {
+    return new Promise<Uint8Array>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        this.streams.delete(key);
+        reject(new BleError("读取设备数据超时"));
+      }, timeoutMs);
+      this.streams.set(key, { chunks: [], timer, resolve, reject });
+    });
   }
 
   private settleStatus(code: number): void {
@@ -467,6 +557,65 @@ export class ProvisionClient extends EventTarget {
     const next = this.writeChain.then(() => this.write(key, data));
     this.writeChain = next.catch(() => undefined);
     return next;
+  }
+
+  // -------------------------------------------------------------- system
+
+  /**
+   * Re-arm a notify characteristic so the backend re-streams it. A plain
+   * startNotifications() on an already-notifying characteristic does not
+   * reach the device, so the CCCD is toggled off first.
+   */
+  private async rearm(key: CharKey): Promise<void> {
+    const ch = this.require(key);
+    await this.subscribe(key);
+    try {
+      await ch.stopNotifications();
+    } catch {
+      /* not subscribed on the device side - fine */
+    }
+    await ch.startNotifications();
+  }
+
+  private static decodeJson<T>(bytes: Uint8Array): T {
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  }
+
+  async getSysinfo(): Promise<SysInfo> {
+    const waiter = this.beginStream("sysinfo", 25000);
+    try {
+      await this.rearm("sysinfo");
+    } catch (err) {
+      throw translate(err);
+    }
+    return ProvisionClient.decodeJson<SysInfo>(await waiter);
+  }
+
+  async getServices(all = false): Promise<ServiceList> {
+    const waiter = this.beginStream("services", 40000);
+    try {
+      if (all) {
+        await this.subscribe("services");
+        await this.enqueue("services", new Uint8Array([1]));
+      } else {
+        await this.rearm("services");
+      }
+    } catch (err) {
+      throw translate(err);
+    }
+    return ProvisionClient.decodeJson<ServiceList>(await waiter);
+  }
+
+  /** action: 1 start, 2 stop, 3 restart, 4 enable, 5 disable. */
+  async controlService(action: number, unit: string): Promise<void> {
+    const raw = this.enc.encode(unit);
+    const payload = new Uint8Array(1 + raw.length);
+    payload[0] = action;
+    payload.set(raw, 1);
+    const waiter = this.waitStatus([STATUS.SERVICE_OK, STATUS.SERVICE_FAILED], 30000);
+    await this.enqueue("svcControl", payload);
+    const code = await waiter;
+    if (code !== STATUS.SERVICE_OK) throw new BleError(this.lastMessage || "操作失败", code);
   }
 
   // ------------------------------------------------------------ terminal

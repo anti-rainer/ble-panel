@@ -10,6 +10,7 @@ use zvariant::OwnedObjectPath;
 use zvariant::{OwnedValue, Value};
 
 use crate::state::*;
+use crate::sysinfo;
 use crate::wifi;
 
 // ---------------------------------------------------------------- helpers
@@ -34,6 +35,34 @@ fn text(value: &[u8]) -> String {
     String::from_utf8_lossy(value)
         .trim_end_matches('\0')
         .to_string()
+}
+
+/// Push a large JSON blob as a sequence of notifications.
+/// Frame: `[flags][payload...]`, flags bit0 = last chunk.
+/// A single ATT notification cannot exceed MTU-3, and Read Blob turns out not
+/// to be reliable across Web Bluetooth implementations, so we stream instead.
+async fn emit_chunked(ctx: Arc<Ctx>, idx: usize, body: Vec<u8>) {
+    const CHUNK: usize = 180;
+    if body.is_empty() {
+        ctx.emit_value(idx, vec![1]).await;
+        return;
+    }
+    let total = body.len();
+    let mut off = 0;
+    while off < total {
+        let end = (off + CHUNK).min(total);
+        let last = end == total;
+        let mut frame = Vec::with_capacity(1 + end - off);
+        frame.push(if last { 1u8 } else { 0u8 });
+        frame.extend_from_slice(&body[off..end]);
+        ctx.emit_value(idx, frame).await;
+        off = end;
+        if !last {
+            // BlueZ paces notifications on the connection interval anyway;
+            // a longer sleep here only makes the transfer slower.
+            tokio::task::yield_now().await;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- service
@@ -112,7 +141,9 @@ impl CharIface {
                     (s.0, s.1.clone())
                 };
                 let mut p = vec![code, 0u8];
-                p.extend_from_slice(msg.as_bytes());
+                let raw = msg.as_bytes();
+                let n = raw.len().min(200);
+                p.extend_from_slice(&raw[..n]);
                 p
             }
             IDX_INFO => b"410 provisioning".to_vec(),
@@ -120,6 +151,16 @@ impl CharIface {
             IDX_WIFI_STATUS => self.ctx.wifi.lock().unwrap().encode(),
             IDX_TERM_OUT => vec![0],
             IDX_HOT_CONFIG => hotspot_encode(),
+            IDX_SYSINFO => {
+                self.ensure_auth()?;
+                sysinfo::sysinfo_json().await.into_bytes()
+            }
+            IDX_SERVICES => {
+                self.ensure_auth()?;
+                // Read returns the compact (running + boot-enabled) list; the
+                // full one is streamed by writing a non-zero byte.
+                sysinfo::services_json(false).await.into_bytes()
+            }
             _ => return Err(fdo::Error::NotSupported("write-only".into())),
         };
         Ok(bytes)
@@ -302,6 +343,38 @@ impl CharIface {
                 });
                 Ok(())
             }
+            IDX_SVC_CTRL => {
+                self.ensure_auth()?;
+                let action = *value
+                    .first()
+                    .ok_or_else(|| fdo::Error::InvalidArgs("empty service command".into()))?;
+                let unit = text(&value[1..]);
+                let ctx = self.ctx.clone();
+                tokio::spawn(async move {
+                    match sysinfo::control(action, &unit).await {
+                        Ok(msg) => ctx.emit_status(STATUS_SERVICE_OK, &msg).await,
+                        Err(e) => {
+                            log::warn!("service control failed: {e}");
+                            ctx.emit_status(STATUS_SERVICE_FAILED, &e).await
+                        }
+                    }
+                    // The unit list is a few KB, far past one notification: the
+                    // client re-reads it instead of us pushing it.
+                });
+                Ok(())
+            }
+            IDX_SERVICES => {
+                // Writing a non-zero byte asks for the *full* unit list; the
+                // notify stream is then re-sent with every unit.
+                self.ensure_auth()?;
+                let all = value.first().copied().unwrap_or(0) != 0;
+                let ctx = self.ctx.clone();
+                tokio::spawn(async move {
+                    let json = sysinfo::services_json(all).await.into_bytes();
+                    emit_chunked(ctx, IDX_SERVICES, json).await;
+                });
+                Ok(())
+            }
             _ => Err(fdo::Error::NotSupported("read-only".into())),
         }
     }
@@ -349,6 +422,22 @@ impl CharIface {
                         }
                     });
                 }
+            }
+            IDX_SYSINFO => {
+                let ctx = self.ctx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    let json = sysinfo::sysinfo_json().await.into_bytes();
+                    emit_chunked(ctx, IDX_SYSINFO, json).await;
+                });
+            }
+            IDX_SERVICES => {
+                let ctx = self.ctx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    let json = sysinfo::services_json(false).await.into_bytes();
+                    emit_chunked(ctx, IDX_SERVICES, json).await;
+                });
             }
             _ => {}
         }

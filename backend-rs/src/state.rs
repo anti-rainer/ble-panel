@@ -16,7 +16,7 @@ use zvariant::{OwnedValue, Value};
 
 pub const SVC_UUID: &str = "c0de2000-0000-1000-8000-00805f9b34fb";
 
-pub const UUIDS: [&str; 20] = [
+pub const UUIDS: [&str; 23] = [
     "c0de2001-0000-1000-8000-00805f9b34fb", // auth
     "c0de2002-0000-1000-8000-00805f9b34fb", // ssid
     "c0de2003-0000-1000-8000-00805f9b34fb", // psk
@@ -37,6 +37,9 @@ pub const UUIDS: [&str; 20] = [
     "c0de2012-0000-1000-8000-00805f9b34fb", // hotspot autostart
     "c0de2013-0000-1000-8000-00805f9b34fb", // wifi disconnect
     "c0de2014-0000-1000-8000-00805f9b34fb", // hotspot config
+    "c0de2015-0000-1000-8000-00805f9b34fb", // sysinfo (JSON)
+    "c0de2016-0000-1000-8000-00805f9b34fb", // services (JSON)
+    "c0de2017-0000-1000-8000-00805f9b34fb", // service control (write)
 ];
 
 pub const IDX_AUTH: usize = 0;
@@ -59,16 +62,19 @@ pub const IDX_HOT_ENABLE: usize = 16;
 pub const IDX_HOT_AUTOSTART: usize = 17;
 pub const IDX_DISCONNECT: usize = 18;
 pub const IDX_HOT_CONFIG: usize = 19;
-pub const NUM_CHARS: usize = 20;
+pub const IDX_SYSINFO: usize = 20;
+pub const IDX_SERVICES: usize = 21;
+pub const IDX_SVC_CTRL: usize = 22;
+pub const NUM_CHARS: usize = 23;
 
 pub fn char_flags(idx: usize) -> Vec<String> {
     let f: &[&str] = match idx {
         IDX_AUTH | IDX_SSID | IDX_PSK | IDX_SCAN | IDX_APPLY | IDX_FORGET | IDX_TERM_IN
         | IDX_TERM_CTRL | IDX_HOT_SSID | IDX_HOT_PSK | IDX_HOT_ENABLE | IDX_HOT_AUTOSTART
-        | IDX_DISCONNECT => &["write"],
-        IDX_STATUS | IDX_SCAN_RESULTS | IDX_WIFI_STATUS | IDX_KNOWN | IDX_TERM_OUT => {
-            &["read", "notify"]
-        }
+        | IDX_DISCONNECT | IDX_SVC_CTRL => &["write"],
+        IDX_STATUS | IDX_SCAN_RESULTS | IDX_WIFI_STATUS | IDX_KNOWN | IDX_TERM_OUT
+        | IDX_SYSINFO => &["read", "notify"],
+        IDX_SERVICES => &["read", "notify", "write"],
         IDX_INFO => &["read"],
         IDX_HOT_CONFIG => &["read"],
         _ => &[],
@@ -88,6 +94,8 @@ pub const STATUS_FORGOTTEN: u8 = 8;
 pub const STATUS_HOTSPOT_ACTIVE: u8 = 9;
 pub const STATUS_WIFI_DISCONNECTED: u8 = 10;
 pub const STATUS_HOTSPOT_FAILED: u8 = 11;
+pub const STATUS_SERVICE_OK: u8 = 12;
+pub const STATUS_SERVICE_FAILED: u8 = 13;
 
 pub const ADVERTISED_NAME: &str = "4G-wifi";
 pub const NM_PROFILE: &str = "btprov";
@@ -162,6 +170,8 @@ pub struct NotifyFlags {
     pub wifi: AtomicBool,
     pub known: AtomicBool,
     pub term: AtomicBool,
+    pub sysinfo: AtomicBool,
+    pub services: AtomicBool,
 }
 
 impl NotifyFlags {
@@ -172,6 +182,8 @@ impl NotifyFlags {
             IDX_WIFI_STATUS => self.wifi.load(Ordering::Relaxed),
             IDX_KNOWN => self.known.load(Ordering::Relaxed),
             IDX_TERM_OUT => self.term.load(Ordering::Relaxed),
+            IDX_SYSINFO => self.sysinfo.load(Ordering::Relaxed),
+            IDX_SERVICES => self.services.load(Ordering::Relaxed),
             _ => false,
         }
     }
@@ -183,6 +195,8 @@ impl NotifyFlags {
             IDX_WIFI_STATUS => &self.wifi,
             IDX_KNOWN => &self.known,
             IDX_TERM_OUT => &self.term,
+            IDX_SYSINFO => &self.sysinfo,
+            IDX_SERVICES => &self.services,
             _ => return,
         };
         a.store(on, Ordering::Relaxed);
@@ -332,7 +346,10 @@ impl Ctx {
             *s = (code, msg.to_string());
         }
         let mut payload = vec![code, 0u8];
-        payload.extend_from_slice(msg.as_bytes());
+        // Status payload is [code][0][message]; keep it inside one notification.
+        let raw = msg.as_bytes();
+        let n = raw.len().min(200);
+        payload.extend_from_slice(&raw[..n]);
         self.emit_value(IDX_STATUS, payload).await;
     }
 

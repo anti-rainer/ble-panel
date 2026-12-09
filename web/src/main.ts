@@ -5,14 +5,19 @@ import { FitAddon } from "@xterm/addon-fit";
 import {
   BleError,
   ProvisionClient,
+  SVC,
   STATUS,
   type HotspotConfig,
   type ScanItem,
+  type ServiceUnit,
   type StatusEvent,
+  type SysInfo,
   type WifiStatus,
 } from "./ble";
+import { esc } from "./format";
+import { sysDetailHtml, unitLabel } from "./sysview";
 
-type Tab = "wifi" | "hotspot" | "term";
+type Tab = "wifi" | "hotspot" | "sys" | "term";
 
 /**
  * 出厂默认口令。连上设备后先用它自动认证，免掉每次手输。
@@ -34,14 +39,16 @@ let statusMsg = "";
 let tab: Tab = "wifi";
 let hotspotCfg: HotspotConfig = { autostart: false, ssid: "", psk: "" };
 let hotspotLoaded = false;
+let sysinfo: SysInfo | null = null;
+let services: ServiceUnit[] = [];
+let servicesAll = false;
+let sysBusy = false;
+let svcBusy = "";
 let term: Terminal | null = null;
 let fitAddon: FitAddon | null = null;
 let termPing: number | null = null;
 
 const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector(sel) as T | null;
-
-const esc = (s: string) =>
-  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
 const ICON_LOCK = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
 
@@ -144,11 +151,13 @@ function renderDash() {
 
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="wifi">Wi-Fi</button>
+        <button class="tab" data-tab="sys">系统</button>
         <button class="tab" data-tab="hotspot">热点</button>
         <button class="tab" data-tab="term">终端</button>
       </div>
 
       <div id="panel-wifi" class="panel"></div>
+      <div id="panel-sys" class="panel" hidden></div>
       <div id="panel-hotspot" class="panel" hidden></div>
       <div id="panel-term" class="panel" hidden></div>
 
@@ -241,6 +250,88 @@ function savedCard(): string {
         : `<p class="muted empty">还没有保存过网络。连上一次后会自动记住密码。</p>`
     }
   </div>`;
+}
+
+// ------------------------------------------------------------- 系统 / 服务
+
+function renderSysPanel() {
+  const panel = $("#panel-sys");
+  if (!panel) return;
+
+  if (sysBusy && !sysinfo) {
+    panel.innerHTML = `<div class="card"><div class="auth-busy"><span class="dot busy"></span>正在从设备读取系统信息…</div></div>`;
+    return;
+  }
+  if (!sysinfo) {
+    panel.innerHTML = `<div class="card"><p class="muted">还没有读取到系统信息。</p>
+      <button class="btn primary" data-act="sys-refresh">读取</button></div>`;
+    return;
+  }
+
+  panel.innerHTML = sysDetailHtml(sysinfo, services, {
+    busy: sysBusy,
+    busyUnit: svcBusy,
+    all: servicesAll,
+  });
+}
+
+async function loadSys() {
+  if (sysBusy) return;
+  sysBusy = true;
+  renderSysPanel();
+  try {
+    sysinfo = await client.getSysinfo();
+    const list = await client.getServices(servicesAll);
+    services = list.units;
+  } catch (err) {
+    toast(toErr(err), "err");
+  } finally {
+    sysBusy = false;
+    renderSysPanel();
+  }
+}
+
+async function toggleServicesAll() {
+  servicesAll = !servicesAll;
+  services = [];
+  sysBusy = true;
+  renderSysPanel();
+  try {
+    const list = await client.getServices(servicesAll);
+    services = list.units;
+  } catch (err) {
+    toast(toErr(err), "err");
+  } finally {
+    sysBusy = false;
+    renderSysPanel();
+  }
+}
+
+async function runServiceAction(action: "start" | "stop" | "restart" | "enable" | "disable", unit: string) {
+  const codeMap: Record<string, number> = {
+    start: SVC.START,
+    stop: SVC.STOP,
+    restart: SVC.RESTART,
+    enable: SVC.ENABLE,
+    disable: SVC.DISABLE,
+  };
+  svcBusy = unit;
+  renderSysPanel();
+  try {
+    await client.controlService(codeMap[action], unit);
+    toast(`${unitLabel(unit)} ${action} 成功`, "ok");
+  } catch (err) {
+    toast(`${unitLabel(unit)} ${action} 失败：${toErr(err)}`, "err");
+  } finally {
+    svcBusy = "";
+    try {
+      const list = await client.getServices(servicesAll);
+      services = list.units;
+    } catch {
+      /* keep the stale list */
+    }
+    renderSysPanel();
+  }
 }
 
 function renderHotspotPanel() {
@@ -362,12 +453,21 @@ function updateStatusLine() {
 function setTab(next: Tab) {
   tab = next;
   document.querySelectorAll<HTMLElement>(".tab").forEach((el) => el.classList.toggle("active", el.dataset.tab === next));
-  const panels: Record<Tab, string> = { wifi: "#panel-wifi", hotspot: "#panel-hotspot", term: "#panel-term" };
+  const panels: Record<Tab, string> = {
+    wifi: "#panel-wifi",
+    sys: "#panel-sys",
+    hotspot: "#panel-hotspot",
+    term: "#panel-term",
+  };
   for (const [key, sel] of Object.entries(panels)) {
     const el = $(sel);
     if (el) el.hidden = key !== next;
   }
   if (next === "hotspot") ensureHotspot();
+  if (next === "sys") {
+    renderSysPanel();
+    if (!sysinfo && !sysBusy) void loadSys();
+  }
   if (next === "term") {
     renderTermPanel();
     // The panel is only built once; re-fit after it becomes visible so xterm
@@ -651,6 +751,18 @@ document.addEventListener("click", (event) => {
     case "scan":
       void scanNetworks();
       break;
+    case "sys-refresh":
+      void loadSys();
+      break;
+    case "svc-all":
+      void toggleServicesAll();
+      break;
+    case "svc": {
+      const svc = el.dataset.svc as "start" | "stop" | "restart" | "enable" | "disable";
+      const unit = el.dataset.unit ?? "";
+      if (unit) void runServiceAction(svc, unit);
+      break;
+    }
     case "net": {
       const item = networks.find((n) => n.ssid === ssid);
       if (item) openConnectModal(item);
@@ -782,6 +894,8 @@ client.addEventListener("term", (event) => {
 
 client.addEventListener("disconnected", () => {
   authed = false;
+  sysinfo = null;
+  services = [];
   setTopStatus("蓝牙已断开", "off");
   if ($("#panel-wifi")) showDisconnected();
   else renderConnect();

@@ -6,7 +6,8 @@
 
 给 **JZ02 V1.0 / 高通 MSM8916（骁龙 410）4G 随身 Wi-Fi** 做的无线上位机：
 手机或电脑用浏览器，通过 **BLE（Web Bluetooth）** 直连设备 —— 看 Wi-Fi 状态、扫描并切换网络、
-开热点，还能拖一个 root 终端出来。不用记 IP、不用 SSH、不用装 App。
+开热点、查看系统资源、启停 systemd 服务，还能拖一个 root 终端出来。
+不用记 IP、不用 SSH、不用装 App。
 
 ```
 浏览器 (Chrome/Edge)  ──BLE GATT──▶  410 设备上的 btprovd (Rust)
@@ -94,6 +95,7 @@ ssh root@<设备IP> 'bash -s' < install.sh --bin /tmp/btprovd
 | `install.sh` | 设备端一键安装 / 升级 / 卸载 |
 | `check_ble.py` | 端到端 BLE 协议自检（bleak） |
 | `term_probe.py` | 终端定向自检（订阅 / resize / Ctrl-L / 多行输出） |
+| `sys_probe.py` | 系统信息 / 服务列表 / 服务操作自检 |
 | `.github/workflows/` | `release.yml` 交叉编译并发布二进制；`ci.yml` 编译检查 |
 
 ## 口令与自动登录
@@ -138,9 +140,47 @@ sudo sh -c 'printf "BT_PROV_PASSPHRASE=新密码\n" > /etc/bt-provision/config.e
 | `…200f`…`…2012` hotspot ssid/psk/enable/autostart | write | 热点配置 |
 | `…2013` wifi-disconnect | write | 断开 wlan0 |
 | `…2014` hotspot-config | read | `[autostart][slen][ssid][plen][psk]` |
+| `…2015` sysinfo | read/notify | 系统信息 JSON（分片流） |
+| `…2016` services | read/notify/write | systemd 单元 JSON（分片流）；写非 0 字节 = 要全量 |
+| `…2017` service-control | write | `[action][unit]`，action: 1 start / 2 stop / 3 restart / 4 enable / 5 disable |
 
 状态码：1 认证成功、2 应用中、3 已连上、4 失败、6 认证失败、7 限流锁定、8 已忘记、
-9 热点启动、10 已断开、11 热点失败。
+9 热点启动、10 已断开、11 热点失败、12 服务操作成功、13 服务操作失败。
+
+### 分片传输
+
+`sysinfo` / `services` 的 JSON 有几 KB，远超单个通知的 `MTU-3` 上限，也不指望各个
+Web Bluetooth 实现都做 Read Blob。所以约定成流：
+
+```
+[flags][payload …]      flags bit0 = 1 表示最后一片
+```
+
+前端收齐后拼起来再 `JSON.parse`。默认的 `services` 只含「运行中 + 开机自启」约 38 个单元
+（4.4 KB / 3 秒）；要全量就往 `services` 写一个非 0 字节，返回约 100 个单元。
+
+`sysinfo` 返回的字段（短键，单位 kB / 秒 / 摄氏度）：
+
+```jsonc
+{
+  "host": "4G-wifi", "model": "jz02v10 …", "soc": "qcom,msm8916",
+  "os": "Debian GNU/Linux 13 (trixie)", "kernel": "7.4.0-rc1-…",
+  "build": "#4 SMP PREEMPT …", "arch": "aarch64", "uptime": 12874,
+  "cpu": { "n": 4, "part": "0xd03", "load": ["0.21","0.36","0.19"], "temp": 38 },
+  "mem": { "t": 371628, "a": 148460, "f": 17684, "c": 149652, "b": 13676 },
+  "swap": { "t": 185340, "f": 176192 },
+  "disk": { "t": 3398672, "u": 1022340, "a": 2211432 },
+  "thermal": [{ "z": "cpu0-1-thermal", "t": 38 }],
+  "bt": { "addr": "02:00:05:A2:10:39" },
+  "mid": "…", "net": [{ "n": "wlan0", "s": "UP", "ip": "172.16.2.53/21" }]
+}
+```
+
+### 服务操作的边界
+
+- 单元名必须匹配 `[A-Za-z0-9._@:-]+` 且以 `.service` 结尾 —— `../../etc/passwd` 这类会被拒。
+- `btprovd.service` 不允许 stop/restart/disable（会当场切断 BLE 链路），要动它请用 `install.sh`。
+- `bluetooth / dbus / systemd-logind` 标记为受保护单元，网页上按钮置灰。
 
 ## 终端实现要点
 
@@ -161,6 +201,7 @@ BLE 终端不是「开个 socket 转发」那么简单，几个坑都踩过了�
 pip install bleak
 python check_ble.py <口令>     # 全量：连接/认证/扫描/已保存/终端
 python term_probe.py <口令>    # 只测终端
+python sys_probe.py <口令>     # 系统信息 / 服务列表 / 启停 / 非法单元名
 ```
 
 两个脚本默认连 `02:00:05:A2:10:39`（读 `BT_ADDR` 环境变量可改）。
