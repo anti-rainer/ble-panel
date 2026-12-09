@@ -376,6 +376,9 @@ export class ProvisionClient extends EventTarget {
         break;
       case "sysinfo":
       case "services":
+      case "usb":
+        // Every chunked-JSON characteristic must be listed here, otherwise the
+        // notifications are dropped and the awaiting stream times out.
         this.feedStream(key, bytes);
         break;
       default:
@@ -602,7 +605,14 @@ export class ProvisionClient extends EventTarget {
   }
 
   private static decodeJson<T>(bytes: Uint8Array): T {
-    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+    const text = new TextDecoder().decode(bytes);
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      // A truncated stream (dropped notification) lands here; retrying is the
+      // user's only sane option, so say that instead of leaking a JSON error.
+      throw new BleError("设备返回的数据不完整，请再点一次刷新");
+    }
   }
 
   async getSysinfo(): Promise<SysInfo> {
